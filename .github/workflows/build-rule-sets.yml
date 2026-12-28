@@ -97,4 +97,5 @@ jobs:
             exit 0
           fi
           git commit -m "chore: update compiled rule sets"
-          git push origin HEAD:rule-set
+          # Replace the output branch history so every push leaves exactly one commit.
+          git push --force origin HEAD:rule-set
