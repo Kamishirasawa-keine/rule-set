@@ -48,7 +48,7 @@ jobs:
             trap 'rm -f "$temp_file"' EXIT
             curl -fsSL --retry 3 --max-time 180 "$url" -o "$temp_file"
             # Ignore AdGuard's $important modifier while keeping the rule itself.
-            sed 's/\\$important//g' "$temp_file" > "${temp_file}.clean"
+            sed 's/\$important//g' "$temp_file" > "${temp_file}.clean"
             # sing-box's AdGuard converter writes the binary .srs directly.
             sing-box rule-set convert --type adguard --output "${OUTPUT_DIR}/${name}.srs" "${temp_file}.clean"
             rm -f "$temp_file" "${temp_file}.clean"
