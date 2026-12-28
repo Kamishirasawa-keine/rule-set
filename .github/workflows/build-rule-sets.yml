@@ -27,7 +27,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SING_BOX_VERSION="1.14.0"
+          # Match the sing-box version packaged by openwrt/packages openwrt-25.12.
+          SING_BOX_VERSION="1.13.21"
           curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
           mkdir -p /tmp/sing-box-bin
           tar -xzf /tmp/sing-box.tar.gz -C /tmp/sing-box-bin --strip-components=1
@@ -46,9 +47,11 @@ jobs:
             temp_file="$(mktemp)"
             trap 'rm -f "$temp_file"' EXIT
             curl -fsSL --retry 3 --max-time 180 "$url" -o "$temp_file"
+            # Ignore AdGuard's $important modifier while keeping the rule itself.
+            sed 's/\\$important//g' "$temp_file" > "${temp_file}.clean"
             # sing-box's AdGuard converter writes the binary .srs directly.
-            sing-box rule-set convert --type adguard --output "${OUTPUT_DIR}/${name}.srs" "$temp_file"
-            rm -f "$temp_file"
+            sing-box rule-set convert --type adguard --output "${OUTPUT_DIR}/${name}.srs" "${temp_file}.clean"
+            rm -f "$temp_file" "${temp_file}.clean"
             trap - EXIT
           done < <(python3 - <<'PY'
           import json, os, re
