@@ -1,0 +1,100 @@
+name: Build rule sets
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 02:00 Asia/Shanghai (UTC+8) = 18:00 UTC on the previous day.
+    - cron: '0 18 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-rule-sets
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: source
+
+      - name: Checkout output branch
+        uses: actions/checkout@v4
+        with:
+          ref: rule-set
+          path: output
+          fetch-depth: 0
+
+      - name: Install sing-box
+        shell: bash
+        run: |
+          set -euo pipefail
+          SING_BOX_VERSION="1.14.0"
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
+          mkdir -p /tmp/sing-box-bin
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp/sing-box-bin --strip-components=1
+          echo "/tmp/sing-box-bin" >> "$GITHUB_PATH"
+
+      - name: Fetch and convert AdGuard lists
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          OUTPUT_DIR: ${{ github.workspace }}/output
+        run: |
+          set -euo pipefail
+          while IFS="$(printf '\t')" read -r name url; do
+            [ -n "$name" ] || continue
+            temp_file="$(mktemp)"
+            trap 'rm -f "$temp_file"' EXIT
+            curl -fsSL --retry 3 --max-time 180 "$url" -o "$temp_file"
+            # sing-box's AdGuard converter writes the binary .srs directly.
+            sing-box rule-set convert --type adguard --output "${OUTPUT_DIR}/${name}.srs" "$temp_file"
+            rm -f "$temp_file"
+            trap - EXIT
+          done < <(python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          entries = []
+          for line_no, line in enumerate((Path(os.environ["SOURCE_DIR"]) / "sub.jsonl").read_text(encoding="utf-8").splitlines(), 1):
+              if not line.strip():
+                  continue
+              try:
+                  item = json.loads(line)
+              except json.JSONDecodeError as exc:
+                  raise SystemExit(f"sub.jsonl:{line_no}: invalid JSON: {exc}")
+              if not isinstance(item, dict):
+                  raise SystemExit(f"sub.jsonl:{line_no}: expected JSON object")
+              name, url = item.get("name"), item.get("url")
+              if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+                  raise SystemExit(f"sub.jsonl:{line_no}: name must contain only letters, digits, '.', '_' or '-'")
+              if not isinstance(url, str) or not url.startswith(("https://", "http://")) or any(c in url for c in "\t\r\n"):
+                  raise SystemExit(f"sub.jsonl:{line_no}: url must be an HTTP(S) URL")
+              entries.append((name, url))
+          if not entries:
+              raise SystemExit("sub.jsonl contains no sources")
+          if len({name for name, _ in entries}) != len(entries):
+              raise SystemExit("sub.jsonl contains duplicate names")
+          for name, url in entries:
+              print(f"{name}\t{url}")
+          PY
+          )
+
+      - name: Push compiled rule sets
+        shell: bash
+        working-directory: output
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- '*.srs'
+          if git diff --cached --quiet; then
+            echo "No compiled rule sets changed."
+            exit 0
+          fi
+          git commit -m "chore: update compiled rule sets"
+          git push origin HEAD:rule-set
