@@ -23,13 +23,6 @@ jobs:
           ref: main
           path: source
 
-      - name: Checkout output branch
-        uses: actions/checkout@v4
-        with:
-          ref: rule-set
-          path: output
-          fetch-depth: 0
-
       - name: Install sing-box
         shell: bash
         run: |
@@ -47,6 +40,7 @@ jobs:
           OUTPUT_DIR: ${{ github.workspace }}/output
         run: |
           set -euo pipefail
+          mkdir -p "$OUTPUT_DIR"
           while IFS="$(printf '\t')" read -r name url; do
             [ -n "$name" ] || continue
             temp_file="$(mktemp)"
@@ -84,18 +78,27 @@ jobs:
           PY
           )
 
-      - name: Push compiled rule sets
+      - name: Publish clean single-commit rule-set branch
         shell: bash
-        working-directory: output
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          OUTPUT_DIR: ${{ github.workspace }}/output
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- '*.srs'
-          if git diff --cached --quiet; then
-            echo "No compiled rule sets changed."
-            exit 0
-          fi
-          git commit -m "chore: update compiled rule sets"
-          # Replace the output branch history so every push leaves exactly one commit.
-          git push --force origin HEAD:rule-set
+          test -n "$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name '*.srs' -print -quit)" || { echo "No .srs files were generated" >&2; exit 1; }
+
+          # Create an orphan commit whose tree contains only generated .srs files.
+          # Push through the authenticated source checkout so the existing branch
+          # history is replaced rather than extended.
+          index_file="$(mktemp)"
+          trap 'rm -f "$index_file"' EXIT
+          export GIT_INDEX_FILE="$index_file"
+          git -C "$SOURCE_DIR" read-tree --empty
+          while IFS= read -r -d '' file; do
+            name="${file##*/}"
+            blob="$(git -C "$SOURCE_DIR" hash-object -w "$file")"
+            git -C "$SOURCE_DIR" update-index --add --cacheinfo "100644,$blob,$name"
+          done < <(find "$OUTPUT_DIR" -maxdepth 1 -type f -name '*.srs' -print0 | sort -z)
+          tree="$(git -C "$SOURCE_DIR" write-tree)"
+          commit="$(printf '%s\n' 'chore: update compiled rule sets' | git -C "$SOURCE_DIR" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree")"
+          git -C "$SOURCE_DIR" push --force origin "$commit:refs/heads/rule-set"
